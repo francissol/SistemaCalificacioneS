@@ -26,4 +26,9 @@ public class ResultadoAprendizaje
     public decimal ValorMaximo { get; set; }
 
     public bool Activo { get; set; } = true;
+
+    // Cada RA se publica por separado (sin fechas). Publicar la nota anual (CalificacionesRA) marca todos como publicados.
+    public bool Publicado { get; set; } = false;
+
+    public DateTime? FechaPublicacion { get; set; }
 }

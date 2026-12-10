@@ -34,7 +34,9 @@ public class ResultadosAprendizajeController : ControllerBase
                 r.Codigo,
                 r.Nombre,
                 r.ValorMaximo,
-                r.Activo
+                r.Activo,
+                r.Publicado,
+                r.FechaPublicacion
             })
             .ToListAsync();
 
@@ -45,7 +47,63 @@ public class ResultadosAprendizajeController : ControllerBase
             total,
             faltante = 100 - total,
             completo = total == 100,
+            publicados = ras.Count(r => r.Publicado),
             resultados = ras
+        });
+    }
+
+    // Publica un RA individual: su nota ya se puede ver en los reportes aunque la nota anual no esté publicada.
+    [HttpPut("{idRA}/publicar")]
+    [Authorize(Roles = "Maestro,Administrador")]
+    public Task<IActionResult> PublicarRA(int idRA) => CambiarPublicacionAsync(idRA, true);
+
+    // Para corregir una publicación hecha por error.
+    [HttpPut("{idRA}/despublicar")]
+    [Authorize(Roles = "Maestro,Administrador")]
+    public Task<IActionResult> DespublicarRA(int idRA) => CambiarPublicacionAsync(idRA, false);
+
+    private async Task<IActionResult> CambiarPublicacionAsync(int idRA, bool publicar)
+    {
+        var ra = await _context.ResultadosAprendizaje
+            .Include(r => r.AsignacionDocente)
+            .FirstOrDefaultAsync(r => r.IdResultadoAprendizaje == idRA && r.Activo);
+
+        if (ra == null)
+            return NotFound("RA no encontrado.");
+
+        if (User.IsInRole("Maestro") && !await EsDuenoAsync(ra.AsignacionDocente))
+            return Forbid();
+
+        if (publicar)
+        {
+            var tieneNotas = await _context.NotasCompetencias
+                .AnyAsync(n =>
+                    n.ActividadCompetencia.IdResultadoAprendizaje == idRA &&
+                    n.ActividadCompetencia.Activa);
+
+            if (!tieneNotas)
+                return BadRequest($"El RA {ra.Codigo} no tiene notas registradas. Registra las notas antes de publicarlo.");
+        }
+        else
+        {
+            var anualPublicada = await _context.CalificacionesRA
+                .AnyAsync(c => c.IdAsignacionDocente == ra.IdAsignacionDocente && c.Publicada);
+
+            if (anualPublicada)
+                return BadRequest("La nota anual de esta materia ya está publicada; no se puede despublicar un RA individual.");
+        }
+
+        ra.Publicado = publicar;
+        ra.FechaPublicacion = publicar ? DateTime.Now : null;
+        await _context.SaveChangesAsync();
+
+        return Ok(new
+        {
+            mensaje = publicar ? $"RA {ra.Codigo} publicado." : $"RA {ra.Codigo} despublicado.",
+            ra.IdResultadoAprendizaje,
+            ra.Codigo,
+            ra.Publicado,
+            ra.FechaPublicacion
         });
     }
 

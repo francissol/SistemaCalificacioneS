@@ -538,8 +538,8 @@ public class ReportesController : ControllerBase
 
             // Se cuentan ESTUDIANTES con nota publicada (no filas): en competencias hay una fila
             // por estudiante y competencia, así que contar filas daba "Completado" antes de tiempo.
-            // Las materias técnicas no publican por período: publican su nota anual en CalificacionesRA,
-            // así que para ellas el estado es el mismo en todos los períodos del año.
+            // Las materias técnicas no publican por período: TotalPublicadas es su nota anual (CalificacionesRA);
+            // su avance se mide por RA publicados (ver abajo).
             var totalPublicadas = asignacion.Materia.EsTecnica
                 ? await _context.CalificacionesRA
                     .Where(c =>
@@ -561,6 +561,22 @@ public class ReportesController : ControllerBase
 
             var completo = totalEstudiantes > 0 && totalPublicadas >= totalEstudiantes;
 
+            // Materias técnicas: cada RA se publica por separado (sin fechas). Están al día cuando
+            // todos sus RA están publicados, o cuando ya publicaron la nota anual.
+            int? totalRA = null, raPublicados = null;
+
+            if (asignacion.Materia.EsTecnica)
+            {
+                var ras = await _context.ResultadosAprendizaje
+                    .Where(r => r.IdAsignacionDocente == asignacion.IdAsignacionDocente && r.Activo)
+                    .Select(r => r.Publicado)
+                    .ToListAsync();
+
+                totalRA = ras.Count;
+                raPublicados = completo ? ras.Count : ras.Count(p => p);
+                completo = completo || (totalRA > 0 && raPublicados == totalRA);
+            }
+
             resultado.Add(new
             {
                 Maestro = asignacion.Maestro.Nombres + " " + asignacion.Maestro.Apellidos,
@@ -572,6 +588,9 @@ public class ReportesController : ControllerBase
                 TipoCalificacion = asignacion.Materia.EsTecnica ? "RA" : "Competencias",
                 TotalEstudiantes = totalEstudiantes,
                 TotalPublicadas = totalPublicadas,
+                // Solo materias técnicas (null en competencias)
+                TotalRA = totalRA,
+                RAPublicados = raPublicados,
                 Estado = completo ? "Completado" : "Pendiente"
             });
         }
@@ -828,9 +847,13 @@ public class ReportesController : ControllerBase
                         c.IdEstudiante == estudiante.IdEstudiante &&
                         c.Publicada);
 
-                for (int i = 0; raPublicada && i < ras.Count && i < 12; i++)
+                for (int i = 0; i < ras.Count && i < 12; i++)
                 {
                     var ra = ras[i];
+
+                    // Cada RA se muestra si se publicó individualmente o si la nota anual está publicada.
+                    if (!raPublicada && !ra.Publicado)
+                        continue;
 
                     var actividades = await _context.ActividadesCompetencias
                         .Where(a =>
@@ -1067,9 +1090,13 @@ public class ReportesController : ControllerBase
                         c.IdEstudiante == estudiante.IdEstudiante &&
                         c.Publicada);
 
-                for (int i = 0; raPublicada && i < ras.Count && i < 12; i++)
+                for (int i = 0; i < ras.Count && i < 12; i++)
                 {
                     var ra = ras[i];
+
+                    // Cada RA se muestra si se publicó individualmente o si la nota anual está publicada.
+                    if (!raPublicada && !ra.Publicado)
+                        continue;
 
                     var actividadesIds = await _context.ActividadesCompetencias
                         .Where(a =>
@@ -1369,6 +1396,139 @@ public class ReportesController : ControllerBase
 
 
 
+
+    // Reporte de evaluación por período (formato físico de la escuela), para coordinación.
+    // Usa la misma fuente que el reporte anual: CalificacionesCompetenciasPeriodo publicadas.
+    // El valor de cada competencia es la nota final del período (nota + recuperación si la tuvo),
+    // es decir, lo mismo que el anual usa para su promedio. Excluye materias técnicas (RA).
+    [HttpGet("evaluacion-periodo")]
+    [Authorize(Roles = "Administrador,CoordinadorPrimaria,CoordinadorSecundaria,CoordinadorPolitecnico")]
+    public async Task<IActionResult> ReporteEvaluacionPeriodo(int idCurso, int idPeriodoPublicacion)
+    {
+        var curso = await _context.Cursos
+            .Include(c => c.Grado)
+                .ThenInclude(g => g.Nivel)
+            .Include(c => c.Centro)
+            .FirstOrDefaultAsync(c => c.IdCurso == idCurso);
+
+        if (curso == null)
+            return NotFound("Curso no encontrado.");
+
+        if (!TieneAccesoAlCentro(curso.CentroId))
+            return Forbid();
+
+        var nivelCoordinador = NivelHelper.ObtenerNivelPorRol(User);
+        if (nivelCoordinador != null && curso.Grado.Nivel.Nombre != nivelCoordinador)
+            return Forbid();
+
+        var periodo = await _context.PeriodosPublicacion
+            .Include(p => p.AnioEscolar)
+            .FirstOrDefaultAsync(p => p.IdPeriodoPublicacion == idPeriodoPublicacion);
+
+        if (periodo == null)
+            return NotFound("Período no encontrado.");
+
+        var asignaciones = await _context.AsignacionesDocentes
+            .Where(a =>
+                a.IdCurso == idCurso &&
+                a.IdAnioEscolar == periodo.IdAnioEscolar &&
+                a.Activo &&
+                !a.Materia.EsTecnica)
+            .Select(a => new { a.IdAsignacionDocente, a.IdMateria, Materia = a.Materia.Nombre })
+            .ToListAsync();
+
+        var idsMaterias = asignaciones.Select(a => a.IdMateria).Distinct().ToList();
+
+        var competenciasPorMateria = await _context.CompetenciasGradoMateria
+            .Where(c =>
+                c.IdGrado == curso.IdGrado &&
+                idsMaterias.Contains(c.IdMateria) &&
+                c.Competencia.Activa)
+            .Select(c => new { c.IdMateria, c.IdCompetencia, c.Competencia.Codigo })
+            .ToListAsync();
+
+        var materias = asignaciones
+            .GroupBy(a => new { a.IdMateria, a.Materia })
+            .OrderBy(g => g.Key.Materia)
+            .Select(g => new
+            {
+                idMateria = g.Key.IdMateria,
+                nombre = g.Key.Materia,
+                competencias = competenciasPorMateria
+                    .Where(c => c.IdMateria == g.Key.IdMateria)
+                    .GroupBy(c => c.IdCompetencia)
+                    .Select(c => c.First())
+                    .OrderBy(c => c.Codigo)
+                    .Select(c => new { idCompetencia = c.IdCompetencia, codigo = c.Codigo })
+                    .ToList()
+            })
+            .ToList();
+
+        var estudiantes = await _context.Inscripciones
+            .Where(i =>
+                i.IdCurso == idCurso &&
+                i.IdAnioEscolar == periodo.IdAnioEscolar &&
+                i.Estado == "Activo")
+            .Select(i => i.Estudiante)
+            .Distinct()
+            .OrderBy(e => e.Apellidos)
+            .ThenBy(e => e.Nombres)
+            .Select(e => new { e.IdEstudiante, e.Nombres, e.Apellidos })
+            .ToListAsync();
+
+        var idsAsignaciones = asignaciones.Select(a => a.IdAsignacionDocente).ToList();
+        var materiaPorAsignacion = asignaciones.ToDictionary(a => a.IdAsignacionDocente, a => a.IdMateria);
+
+        var calificaciones = await _context.CalificacionesCompetenciasPeriodo
+            .Where(c =>
+                idsAsignaciones.Contains(c.IdAsignacionDocente) &&
+                c.IdPeriodoPublicacion == idPeriodoPublicacion &&
+                c.Publicada)
+            .ToListAsync();
+
+        // (estudiante, materia, competencia) → nota final del período (nota + recuperación)
+        var notasPorClave = calificaciones
+            .GroupBy(c => (c.IdEstudiante, IdMateria: materiaPorAsignacion[c.IdAsignacionDocente], c.IdCompetencia))
+            .ToDictionary(g => g.Key, g => (decimal?)Math.Round(g.First().NotaFinal, 2));
+
+        var filas = estudiantes
+            .Select((e, indice) => new
+            {
+                no = indice + 1,
+                idEstudiante = e.IdEstudiante,
+                nombreCompleto = e.Nombres + " " + e.Apellidos,
+                notas = materias
+                    .SelectMany(m => m.competencias.Select(c => new
+                    {
+                        idMateria = m.idMateria,
+                        idCompetencia = c.idCompetencia,
+                        valor = notasPorClave.TryGetValue((e.IdEstudiante, m.idMateria, c.idCompetencia), out var v)
+                            ? v
+                            : null
+                    }))
+                    .ToList()
+            })
+            .ToList();
+
+        return Ok(new
+        {
+            centro = new { nombre = curso.Centro?.Nombre, codigo = curso.Centro?.Codigo },
+            nivel = curso.Grado.Nivel.Nombre,
+            grado = curso.Grado.Nombre,
+            seccion = curso.Seccion,
+            cursoNombre = curso.Nombre,
+            anioEscolar = periodo.AnioEscolar.Nombre,
+            periodo = new
+            {
+                id = periodo.IdPeriodoPublicacion,
+                nombre = periodo.Nombre,
+                fechaInicio = periodo.FechaInicio,
+                fechaCierre = periodo.FechaCierre
+            },
+            materias,
+            estudiantes = filas
+        });
+    }
 
     private bool TieneAccesoAlCentro(int centroId)
     {

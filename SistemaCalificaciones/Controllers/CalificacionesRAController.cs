@@ -213,6 +213,17 @@ public class CalificacionesRAController : ControllerBase
             c.FechaPublicacion = ahora;
         }
 
+        // Publicar la nota anual publica también todos los RA de la asignación.
+        var ras = await _context.ResultadosAprendizaje
+            .Where(r => r.IdAsignacionDocente == idAsignacionDocente && r.Activo && !r.Publicado)
+            .ToListAsync();
+
+        foreach (var ra in ras)
+        {
+            ra.Publicado = true;
+            ra.FechaPublicacion = ahora;
+        }
+
         await _context.SaveChangesAsync();
 
         return Ok(new

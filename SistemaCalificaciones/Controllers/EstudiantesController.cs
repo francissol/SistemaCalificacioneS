@@ -25,12 +25,7 @@ public class EstudiantesController : BaseController
     [HttpGet]
      public async Task<IActionResult> Get()
     {
-        var query = _context.Estudiantes
-            .Include(e => e.Inscripciones)
-                .ThenInclude(i => i.Curso)
-                    .ThenInclude(c => c.Grado)
-                        .ThenInclude(g => g.Nivel)
-            .AsQueryable();
+        var query = _context.Estudiantes.AsQueryable();
 
         if (!EsAdministrador)
         {
@@ -38,39 +33,54 @@ public class EstudiantesController : BaseController
         }
 
         var estudiantes = await query
-            .OrderBy(e => e.Nombres)
-            .Select(e => new
-            {
-                e.IdEstudiante,
-                e.Matricula,
-                e.Nombres,
-                e.Apellidos,
-                e.Telefono,
-                e.Correo,
-                e.Activo,
+     .AsNoTracking()
+     .OrderBy(e => e.Nombres)
+     .Select(e => new
+     {
+         e.IdEstudiante,
+         e.Matricula,
+         e.Nombres,
+         e.Apellidos,
+         e.Telefono,
+         e.Correo,
+         e.Activo,
 
-                e.CentroId,
-                Centro = e.Centro != null ? e.Centro.Nombre : null,
+         e.CentroId,
+         Centro = e.Centro != null ? e.Centro.Nombre : null,
 
-                Grado = e.Inscripciones
-                    .Where(i => i.Estado == "Activo")
-                    .OrderByDescending(i => i.IdInscripcion)
-                    .Select(i => i.Curso.Grado.Nombre)
-                    .FirstOrDefault(),
+         UltimaInscripcion = e.Inscripciones
+             .Where(i => i.Estado == "Activo")
+             .OrderByDescending(i => i.IdInscripcion)
+             .Select(i => new
+             {
+                 Grado = i.Curso.Grado.Nombre,
+                 CursoActual = i.Curso.Nombre,
+                 Nivel = i.Curso.Grado.Nivel.Nombre
+             })
+             .FirstOrDefault()
+     })
+     .Select(e => new
+     {
+         e.IdEstudiante,
+         e.Matricula,
+         e.Nombres,
+         e.Apellidos,
+         e.Telefono,
+         e.Correo,
+         e.Activo,
+         e.CentroId,
+         e.Centro,
 
-                CursoActual = e.Inscripciones
-                    .Where(i => i.Estado == "Activo")
-                    .OrderByDescending(i => i.IdInscripcion)
-                    .Select(i => i.Curso.Nombre)
-                    .FirstOrDefault(),
+         Grado = e.UltimaInscripcion != null
+             ? e.UltimaInscripcion.Grado : null,
 
-                Nivel = e.Inscripciones
-                    .Where(i => i.Estado == "Activo")
-                    .OrderByDescending(i => i.IdInscripcion)
-                    .Select(i => i.Curso.Grado.Nivel.Nombre)
-                    .FirstOrDefault()
-            })
-            .ToListAsync();
+         CursoActual = e.UltimaInscripcion != null
+             ? e.UltimaInscripcion.CursoActual : null,
+
+         Nivel = e.UltimaInscripcion != null
+             ? e.UltimaInscripcion.Nivel : null
+     })
+     .ToListAsync();
 
         return Ok(estudiantes);
     }
@@ -114,7 +124,9 @@ public class EstudiantesController : BaseController
         else if (estado == "Inactivo")
             query = query.Where(e => !e.Activo);
 
+
         var listado = query
+            .AsNoTracking()
             .OrderBy(e => e.Nombres)
             .ThenBy(e => e.Apellidos)
             .ThenBy(e => e.IdEstudiante)
@@ -127,27 +139,40 @@ public class EstudiantesController : BaseController
                 e.Telefono,
                 e.Correo,
                 e.Activo,
-
                 e.CentroId,
                 Centro = e.Centro != null ? e.Centro.Nombre : null,
 
-                Grado = e.Inscripciones
+                UltimaInscripcion = e.Inscripciones
                     .Where(i => i.Estado == "Activo")
                     .OrderByDescending(i => i.IdInscripcion)
-                    .Select(i => i.Curso.Grado.Nombre)
-                    .FirstOrDefault(),
-
-                CursoActual = e.Inscripciones
-                    .Where(i => i.Estado == "Activo")
-                    .OrderByDescending(i => i.IdInscripcion)
-                    .Select(i => i.Curso.Nombre)
-                    .FirstOrDefault(),
-
-                Nivel = e.Inscripciones
-                    .Where(i => i.Estado == "Activo")
-                    .OrderByDescending(i => i.IdInscripcion)
-                    .Select(i => i.Curso.Grado.Nivel.Nombre)
+                    .Select(i => new
+                    {
+                        Grado = i.Curso.Grado.Nombre,
+                        CursoActual = i.Curso.Nombre,
+                        Nivel = i.Curso.Grado.Nivel.Nombre
+                    })
                     .FirstOrDefault()
+            })
+            .Select(e => new
+            {
+                e.IdEstudiante,
+                e.Matricula,
+                e.Nombres,
+                e.Apellidos,
+                e.Telefono,
+                e.Correo,
+                e.Activo,
+                e.CentroId,
+                e.Centro,
+
+                Grado = e.UltimaInscripcion != null
+                    ? e.UltimaInscripcion.Grado : null,
+
+                CursoActual = e.UltimaInscripcion != null
+                    ? e.UltimaInscripcion.CursoActual : null,
+
+                Nivel = e.UltimaInscripcion != null
+                    ? e.UltimaInscripcion.Nivel : null
             });
 
         if (!string.IsNullOrWhiteSpace(centro))
@@ -163,6 +188,7 @@ public class EstudiantesController : BaseController
             listado = listado.Where(e => e.CursoActual == curso);
 
         return Ok(await listado.PaginarAsync(pagina, tamanoPagina));
+
     }
 
     // ============================================================

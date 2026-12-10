@@ -61,7 +61,39 @@ public class PeriodosPublicacionController : ControllerBase
         return Ok(periodos);
     }
 
-    [HttpGet("{id}")]
+    // Períodos del año escolar activo (para selectores del frontend).
+    [HttpGet("anio-activo")]
+    public async Task<IActionResult> GetAnioActivo()
+    {
+        var anio = await _context.AniosEscolares
+            .FirstOrDefaultAsync(a => a.Activo && !a.Cerrado);
+
+        if (anio == null)
+            return NotFound("No hay año escolar activo.");
+
+        var periodos = await _context.PeriodosPublicacion
+            .Where(p => p.IdAnioEscolar == anio.IdAnioEscolar)
+            .OrderBy(p => p.FechaInicio)
+            .Select(p => new
+            {
+                p.IdPeriodoPublicacion,
+                p.Nombre,
+                p.FechaInicio,
+                p.FechaCierre,
+                p.Activo,
+                DiasRestantes = EF.Functions.DateDiffDay(DateTime.Now, p.FechaCierre)
+            })
+            .ToListAsync();
+
+        return Ok(new
+        {
+            anio.IdAnioEscolar,
+            AnioEscolar = anio.Nombre,
+            Periodos = periodos
+        });
+    }
+
+    [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
         var periodo = await _context.PeriodosPublicacion
